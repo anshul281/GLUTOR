@@ -1,0 +1,4 @@
+﻿"Session ID","Start","Status","Attempts","Baseline ADC","Peak ADC","Relative response %","Estimated acetone-equivalent demo ppm","Predicted glucose demo mg/dL","Capture quality","Recovery status"
+"GL-MXEZAUW7","2026-12-08T17:34:06.823Z","Completed","1","809.825","853","5.331398758991134","1.3","98","Valid experimental capture","Returned near baseline"
+"GL-MXEYMRZX","2026-12-08T17:15:23.326Z","Completed","1","798.225","853","6.862100285007357","","","Valid experimental capture","Returned near baseline"
+"GL-MXEYHYMD","2026-12-08T17:11:38.629Z","Completed","1","798.85","803","0.5194967766163832","","","Valid experimental capture","Returned near baseline"
