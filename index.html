@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -284,6 +283,42 @@ function calculateDemoEstimates(relativeResponse){
   return {ppm:Number(ppm.toFixed(2)),glucose:Math.round(glucose)};
 }
 
+/* NEW: Prototype interpretation using the supplied reference bands.
+   This interprets only the illustrative sensor-equivalent estimate.
+   It does not diagnose diabetes, high blood glucose, or DKA.
+*/
+function interpretAcetoneLevel(ppm,glucose){
+  if(!Number.isFinite(ppm)){
+    return {
+      level:"Awaiting valid capture",
+      category:"No estimate",
+      glucoseNote:"Glucose comparison unavailable"
+    };
+  }
+
+  let level,category;
+
+  if(ppm<0.2){
+    level="Below supplied typical range";
+    category="Below 0.2 ppm";
+  }else if(ppm<=0.9){
+    level="Within supplied typical range";
+    category="0.2–0.9 ppm";
+  }else if(ppm<=1.8){
+    level="Above supplied typical range";
+    category="Above 0.9 to 1.8 ppm";
+  }else{
+    level="Elevated acetone-equivalent range";
+    category="Above 1.8 ppm";
+  }
+
+  const glucoseNote=Number.isFinite(glucose)
+    ? "Prototype glucose estimate: "+glucose+" mg/dL. This is a separate illustrative estimate, not a validated clinical correlation."
+    : "No glucose estimate available.";
+
+  return {level,category,glucoseNote};
+}
+
 function toast(message){
   if(!$("notifyInApp").checked)return;
   const el=$("toast");el.textContent=message;el.classList.add("show");
@@ -420,7 +455,7 @@ function windowSamples(samples,seconds){const cutoff=Date.now()-seconds*1000;ret
 
 /* Experiment workflow */
 function createSession(){
-  return {id:"GL-"+Date.now().toString(36).toUpperCase(),startedAt:Date.now(),endedAt:null,status:"In progress",attempts:0,baseline:null,peak:null,relative:null,acetonePpmEstimate:null,glucoseEstimate:null,quality:null,recoveryStatus:"Not started",phases:[],samples:[]}
+  return {id:"GL-"+Date.now().toString(36).toUpperCase(),startedAt:Date.now(),endedAt:null,status:"In progress",attempts:0,baseline:null,peak:null,relative:null,acetonePpmEstimate:null,glucoseEstimate:null,acetoneInterpretation:null,acetoneCategory:null,glucoseComparison:null,quality:null,recoveryStatus:"Not started",phases:[],samples:[]}
 }
 function startExperiment(){
   if(!state.connected||!state.latest){alert("Connect the ESP32 and wait for at least one valid sensor reading before starting.");return}
@@ -502,6 +537,13 @@ function validateCapture(){
   const estimates=calculateDemoEstimates(responseDelta);
   state.session.acetonePpmEstimate=estimates.ppm;
   state.session.glucoseEstimate=estimates.glucose;
+
+  /* NEW: Store automatic interpretation and glucose comparison in the session. */
+  const interpretation=interpretAcetoneLevel(estimates.ppm,estimates.glucose);
+  state.session.acetoneInterpretation=interpretation.level;
+  state.session.acetoneCategory=interpretation.category;
+  state.session.glucoseComparison=interpretation.glucoseNote;
+
   state.session.quality="Valid experimental capture";state.session.captureValid=true;
   $("qualityValue").textContent="VALID";$("qualityNote").textContent="Capture checks passed";
   $("deltaValue").textContent=responseDelta.toFixed(2)+"%";
@@ -551,14 +593,43 @@ function updateExperimentLive(packet){
     const delta=(packet.mq138_raw-base)/Math.abs(base)*100;$("deltaValue").textContent=delta.toFixed(2)+"%";
   }
 }
+
+/* UPDATED: Result panel now includes automated acetone interpretation and glucose comparison. */
 function updateResultPanel(){
   const s=state.session;if(!s)return;const rows=[];
-  if($("showBaseline").checked)rows.push(["Baseline MQ-138",s.baseline===null?"—":s.baseline.toFixed(2)+" ADC"]);
-  if($("showPeak").checked)rows.push(["Peak MQ-138",s.peak===null?"—":s.peak.toFixed(2)+" ADC"]);
-  if($("showRelative").checked)rows.push(["Relative response",s.relative===null?"—":s.relative.toFixed(2)+"%"]);
-  rows.push(["Estimated acetone-equivalent",s.acetonePpmEstimate===null?"—":s.acetonePpmEstimate.toFixed(2)+" ppm"]);
-  if($("showQuality").checked)rows.push(["Capture quality",s.quality||"Not validated"]);
-  $("acetoneResult").innerHTML=rows.map(([a,b])=>`<div class="info-row"><span>${escapeHTML(a)}</span><strong>${escapeHTML(b)}</strong></div>`).join("");
+
+  if($("showBaseline").checked)
+    rows.push(["Baseline MQ-138",s.baseline===null?"—":s.baseline.toFixed(2)+" ADC"]);
+
+  if($("showPeak").checked)
+    rows.push(["Peak MQ-138",s.peak===null?"—":s.peak.toFixed(2)+" ADC"]);
+
+  if($("showRelative").checked)
+    rows.push(["Relative response",s.relative===null?"—":s.relative.toFixed(2)+"%"]);
+
+  rows.push([
+    "Estimated acetone-equivalent",
+    s.acetonePpmEstimate===null?"—":s.acetonePpmEstimate.toFixed(2)+" ppm"
+  ]);
+
+  const interpretation=interpretAcetoneLevel(s.acetonePpmEstimate,s.glucoseEstimate);
+
+  rows.push(["Acetone level interpretation",interpretation.level]);
+  rows.push(["Reference band",interpretation.category]);
+  rows.push(["Glucose comparison",interpretation.glucoseNote]);
+
+  if($("showQuality").checked)
+    rows.push(["Capture quality",s.quality||"Not validated"]);
+
+  $("acetoneResult").innerHTML=rows.map(([a,b])=>
+    `<div class="info-row">
+      <span>${escapeHTML(a)}</span>
+      <strong style="white-space:normal;text-align:right;max-width:65%">
+        ${escapeHTML(b)}
+      </strong>
+    </div>`
+  ).join("");
+
   $("glucoseEstimate").textContent=s.glucoseEstimate===null?"— mg/dL":s.glucoseEstimate+" mg/dL";
 }
 function requestStop(){if(!state.session||["idle","complete","stopped"].includes(state.phase))return;$("confirmModal").classList.add("show")}
@@ -580,14 +651,19 @@ function updateReportTable(){
 }
 function showReport(id){
   const s=state.reports.find(x=>x.id===id);if(!s)return;$("reportDetail").style.display="block";
+  const interpretation=interpretAcetoneLevel(s.acetonePpmEstimate,s.glucoseEstimate);
   const fields=[
     ["Session ID",s.id],["Status",s.status],["Start",new Date(s.startedAt).toLocaleString()],
     ["End",s.endedAt?new Date(s.endedAt).toLocaleString():"—"],["Attempts",s.attempts],
     ["Baseline ADC",s.baseline],["Peak ADC",s.peak],["Relative response (%)",s.relative],
-    ["Estimated acetone-equivalent (demo ppm)",s.acetonePpmEstimate],["Predicted glucose (demo mg/dL)",s.glucoseEstimate],
+    ["Estimated acetone-equivalent (demo ppm)",s.acetonePpmEstimate],
+    ["Acetone level interpretation",s.acetoneInterpretation||interpretation.level],
+    ["Reference band",s.acetoneCategory||interpretation.category],
+    ["Predicted glucose (demo mg/dL)",s.glucoseEstimate],
+    ["Glucose comparison",s.glucoseComparison||interpretation.glucoseNote],
     ["Capture quality",s.quality],["Recovery status",s.recoveryStatus],["Failure reason",s.lastFailure||"—"]
   ];
-  $("reportDetailContent").innerHTML=`<div class="grid two">${fields.map(([k,v])=>`<div class="info-row"><span>${escapeHTML(k)}</span><strong>${escapeHTML(v??"—")}</strong></div>`).join("")}</div><p class="small-text" style="margin-top:15px">Stored sensor samples: ${(s.samples||[]).length}. Acetone-equivalent ppm and glucose figures are demonstration estimates, not calibrated or clinical measurements.</p>`;
+  $("reportDetailContent").innerHTML=`<div class="grid two">${fields.map(([k,v])=>`<div class="info-row"><span>${escapeHTML(k)}</span><strong style="white-space:normal;text-align:right;max-width:65%">${escapeHTML(v??"—")}</strong></div>`).join("")}</div><p class="small-text" style="margin-top:15px">Stored sensor samples: ${(s.samples||[]).length}. Acetone-equivalent ppm and glucose figures are demonstration estimates, not calibrated or clinical measurements. The interpretation is a prototype comparison against the supplied reference bands, not a diagnosis or validated glucose correlation.</p>`;
   $("reportDetail").scrollIntoView({behavior:"smooth",block:"start"});
 }
 function deleteReport(id){
@@ -601,19 +677,32 @@ function downloadCSV(filename,rows){
 }
 function exportSession(id){
   const s=state.reports.find(x=>x.id===id);if(!s)return;
+  const interpretation=interpretAcetoneLevel(s.acetonePpmEstimate,s.glucoseEstimate);
   const rows=[["GLUTOR EXPERIMENT REPORT"],["Session ID",s.id],["Status",s.status],["Started",new Date(s.startedAt).toISOString()],
     ["Ended",s.endedAt?new Date(s.endedAt).toISOString():""],["Attempts",s.attempts],["Baseline ADC",s.baseline],
     ["Peak ADC",s.peak],["Relative response (%)",s.relative],["Estimated acetone-equivalent (demo ppm)",s.acetonePpmEstimate],
-    ["Predicted glucose (demo mg/dL)",s.glucoseEstimate],["Capture quality",s.quality],["Recovery status",s.recoveryStatus],
-    ["Note","Demonstration-only estimates; not calibrated or clinically validated."],[],
+    ["Acetone level interpretation",s.acetoneInterpretation||interpretation.level],
+    ["Acetone reference band",s.acetoneCategory||interpretation.category],
+    ["Predicted glucose (demo mg/dL)",s.glucoseEstimate],
+    ["Glucose comparison",s.glucoseComparison||interpretation.glucoseNote],
+    ["Capture quality",s.quality],["Recovery status",s.recoveryStatus],
+    ["Note","Demonstration-only estimates; not calibrated or clinically validated. No validated acetone-glucose correlation is established."],[],
     ["Timestamp","MQ138 Raw","MQ138 Voltage","BME Gas Ohms","Temperature C","Humidity %","Pressure hPa"]];
   (s.samples||[]).forEach(d=>rows.push([new Date(d.timestamp).toISOString(),d.mq138_raw,d.mq138_voltage_v,d.bme680_gas_ohms,d.temperature_c,d.humidity_pct,d.pressure_hpa]));
   downloadCSV((s.id||"glutor-session")+".csv",rows);
 }
 function exportAll(){
   if(!state.reports.length){toast("There are no reports to export.");return}
-  const rows=[["Session ID","Start","Status","Attempts","Baseline ADC","Peak ADC","Relative response %","Estimated acetone-equivalent demo ppm","Predicted glucose demo mg/dL","Capture quality","Recovery status"]];
-  state.reports.forEach(s=>rows.push([s.id,new Date(s.startedAt).toISOString(),s.status,s.attempts,s.baseline,s.peak,s.relative,s.acetonePpmEstimate,s.glucoseEstimate,s.quality,s.recoveryStatus]));
+  const rows=[["Session ID","Start","Status","Attempts","Baseline ADC","Peak ADC","Relative response %","Estimated acetone-equivalent demo ppm","Acetone interpretation","Acetone reference band","Predicted glucose demo mg/dL","Glucose comparison","Capture quality","Recovery status"]];
+  state.reports.forEach(s=>{
+    const interpretation=interpretAcetoneLevel(s.acetonePpmEstimate,s.glucoseEstimate);
+    rows.push([
+      s.id,new Date(s.startedAt).toISOString(),s.status,s.attempts,s.baseline,s.peak,s.relative,
+      s.acetonePpmEstimate,s.acetoneInterpretation||interpretation.level,
+      s.acetoneCategory||interpretation.category,s.glucoseEstimate,
+      s.glucoseComparison||interpretation.glucoseNote,s.quality,s.recoveryStatus
+    ]);
+  });
   downloadCSV("GLUTOR_all_reports.csv",rows);
 }
 
